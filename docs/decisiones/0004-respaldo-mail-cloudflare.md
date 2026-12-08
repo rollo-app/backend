@@ -109,6 +109,10 @@ tope (hoy dice que los pedidos de más reciben 429).
   por día: una tanda de pedidos a direcciones falsas puede gastar ese cupo y hacer rebotar mails desde un remitente sin
   historial. Con el tope por IP en 300, una sola IP alcanza para gastarlo todo; el freno que queda es el de 60 códigos
   por IP por hora.
+- El cupo del respaldo (300) es uno solo para cuentas nuevas y existentes. El de Resend les reserva lugar a las cuentas
+  que ya existen (40 de 80); el del respaldo no: una tanda de altas falsas puede gastarlo entero y dejarlas sin
+  respaldo. Nunca quedan peor que antes de este cambio, porque su parte del cupo de Resend no se toca. Queda así para el
+  12/12, cuando casi todos los pedidos son de cuentas nuevas; revisarlo después, junto con los topes por IP.
 - El aviso de que el respaldo no pudo mandar sale por Resend y se marca como enviado antes de mandarlo. Si Resend es
   justo lo que falla, o ya no queda cupo de soporte, ese día el aviso no llega y queda solo el `console.warn` (se ve con
   `npx wrangler tail rollo-api`).
