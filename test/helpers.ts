@@ -412,3 +412,39 @@ export async function closeRegistrations(): Promise<void> {
   ).run();
   resetRegistrationsCache();
 }
+
+/** Stand-in for the EMAIL binding: records messages, or rejects with a Cloudflare code (string) or with the given Error. */
+export function fakeEmailBinding(opts: { failWith?: string | Error } = {}) {
+  const sent: any[] = [];
+  const binding = {
+    async send(message: unknown): Promise<{ messageId: string }> {
+      const { failWith } = opts;
+      if (failWith) throw typeof failWith === "string" ? Object.assign(new Error(failWith), { code: failWith }) : failWith;
+      sent.push(message);
+      return { messageId: `cf-${sent.length}` };
+    },
+  };
+  return { sent, binding };
+}
+
+/** Replaces `globalThis.fetch` for `https://api.resend.com/`: records each call and answers `status` (default 200, body `{ "id": "re_1" }`). Other URLs go to the previous fetch. Call `restore()` in a `finally`. */
+export function stubResend(status = 200) {
+  const calls: { url: string; auth: string | null; body: any }[] = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith("https://api.resend.com/")) return previous(input, init);
+    calls.push({
+      url,
+      auth: new Headers(init?.headers).get("authorization"),
+      body: JSON.parse(String(init?.body)),
+    });
+    return Response.json({ id: "re_1" }, { status });
+  }) as typeof fetch;
+  return {
+    calls,
+    restore() {
+      globalThis.fetch = previous;
+    },
+  };
+}

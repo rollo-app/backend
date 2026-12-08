@@ -17,6 +17,8 @@ admin.put("/degraded-mode", adminAuth({ session: true }), controller.setDegraded
 admin.get("/registrations", adminAuth({ session: true }), controller.getRegistrations);
 // Closing or opening sign-ups is session only (a superadmin at the panel), unlike the degraded-mode switch.
 admin.put("/registrations", adminAuth({ session: true, token: false }), controller.setRegistrations);
+// Sends a real login email with a sample code, to check a provider end to end; it stores nothing and takes no email slot.
+admin.post("/email/test", adminAuth({ session: true }), controller.testEmail);
 admin.get("/waitlist", adminAuth({ session: true }), controller.listWaitlist);
 admin.get("/waitlist.csv", adminAuth({ session: true }), controller.waitlistCsv);
 admin.get("/metrics", adminAuth({ session: true }), controller.getMetrics);

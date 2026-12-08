@@ -3,6 +3,9 @@ import { DEGRADED_KEY, resetDegradedCache } from "../../lib/degraded";
 import { REGISTRATIONS_CLOSED_KEY, resetRegistrationsCache } from "../../lib/registrations";
 import { badRequest, notFound } from "../../shared/errors";
 import { originalsExpireAt } from "../../lib/util";
+import { generateToken } from "../../lib/auth";
+import { type EmailProvider, deliverLoginEmail, emailErrorCode, loginLinkUrl } from "../../lib/email";
+import { generateLoginCode } from "../../lib/login-code";
 import type { Env, UserRow } from "../../types";
 import { deleteTripMedia } from "../media/media.service";
 import { type Page, type PageQuery, paginate } from "../../lib/paging";
@@ -163,4 +166,19 @@ export async function editTrip(db: D1Database, tripId: string, patch: AdminEditT
   }
   if (patch.keepOriginals !== undefined) await repo.setTripKeepOriginals(db, tripId, patch.keepOriginals).run();
   return getTrip(db, tripId, now);
+}
+
+export type EmailTestResult = { ok: true; messageId: string | null } | { ok: false; code: string };
+
+/**
+ * Sends the login email with a sample code and a sample link (neither is stored, so neither signs anyone in) through one provider.
+ * Never throws: a refusal comes back as its code. Nothing is logged, since the address and the code are private.
+ */
+export async function sendTestLoginEmail(env: Env, to: string, via: EmailProvider): Promise<EmailTestResult> {
+  try {
+    const messageId = await deliverLoginEmail(env, via, to, generateLoginCode(), loginLinkUrl(env, to, generateToken()));
+    return { ok: true, messageId };
+  } catch (err) {
+    return { ok: false, code: emailErrorCode(err) };
+  }
 }

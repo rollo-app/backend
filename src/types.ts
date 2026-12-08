@@ -22,6 +22,8 @@ export type Env = {
   DEV_LOCAL_UPLOADS?: string;
   /** Resend API key. Without it, login codes are only logged to the console (dev). */
   RESEND_API_KEY?: string;
+  /** Cloudflare Email Sending (`send_email` in wrangler.jsonc): fallback for login codes. Without it there is no fallback. */
+  EMAIL?: SendEmail;
   /** Sender of the login emails, e.g. "Rollo Project <no-reply@rolloproject.com>". */
   EMAIL_FROM?: string;
   /** Where report emails go. Defaults to support@rolloproject.com. */

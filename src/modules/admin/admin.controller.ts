@@ -6,7 +6,7 @@ import { storageLimitBytes, storageUsage } from "../../lib/storage";
 import { badRequest } from "../../shared/errors";
 import { getMetrics as readMetrics } from "../metrics/metrics.service";
 import { PageQuerySchema } from "../../lib/paging";
-import { AdminEditTripSchema, AdminTripsQuerySchema, AdminEditUserSchema, DegradedModeBodySchema, MetricsQuerySchema, RegistrationsBodySchema, WaitlistQuerySchema } from "./admin.schemas";
+import { AdminEditTripSchema, AdminTripsQuerySchema, AdminEditUserSchema, DegradedModeBodySchema, EmailTestBodySchema, MetricsQuerySchema, RegistrationsBodySchema, WaitlistQuerySchema } from "./admin.schemas";
 import { confirmedCsv, listForAdmin } from "../waitlist/waitlist.service";
 import * as service from "./admin.service";
 
@@ -57,6 +57,12 @@ export async function setDegradedMode(c: Context<AppEnv>) {
   const parsed = DegradedModeBodySchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) throw badRequest("Cuerpo inválido");
   return c.json(await service.setDegradedMode(c.env.DB, parsed.data.on, c.get("adminUser")));
+}
+
+export async function testEmail(c: Context<AppEnv>) {
+  const parsed = EmailTestBodySchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) throw badRequest("Cuerpo inválido");
+  return c.json(await service.sendTestLoginEmail(c.env, parsed.data.to, parsed.data.via));
 }
 
 export async function getRegistrations(c: Context<AppEnv>) {

@@ -23,6 +23,10 @@
     }
   ],
 
+  // Email Sending de Cloudflare: respaldo de los códigos de login cuando Resend no da abasto
+  // (docs/decisiones/0004-respaldo-mail-cloudflare.md). Solo puede mandar desde no-reply@.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["no-reply@rolloproject.com"] }],
+
   // Rate limiting (Workers Rate Limiting binding; limits are per Cloudflare location). Keys and usage: src/lib/rate-limit.ts.
   "ratelimits": [
     // Every request: per session (Bearer token) or per IP when anonymous.

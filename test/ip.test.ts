@@ -39,12 +39,14 @@ describe("IPv6 per-IP limits", () => {
   it("addresses inside one /64 share the new-signup budget", async () => {
     const start = (email: string, ip: string) => api("POST", "/auth/email/start", { body: { email }, headers: { "cf-connecting-ip": ip } });
     const { devSentCodes } = await import("../src/lib/email");
-    for (let i = 0; i < LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY; i++) await start(`v6-${i}@rollo.test`, `2001:db8:aaaa:bbbb::${i + 1}`);
-    expect(devSentCodes.has("v6-19@rollo.test")).toBe(true);
-    // Past the hourly per-IP code limit, so the new-signup cap is the one answering.
-    await env.DB.prepare("UPDATE auth_codes SET created_at = created_at - 7200000").run();
+    const day = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare("INSERT INTO email_counters (kind, day, count) VALUES (?, ?, ?)")
+      .bind(`login_new_ip:${ipKey("2001:db8:aaaa:bbbb::1")}`, day, LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY)
+      .run();
     expect((await start("v6-x@rollo.test", "2001:db8:aaaa:bbbb:1:2:3:4")).status).toBe(204);
     expect(devSentCodes.has("v6-x@rollo.test")).toBe(false);
+    expect((await start("v6-y@rollo.test", "2001:db8:aaaa:cccc::1")).status).toBe(204);
+    expect(devSentCodes.has("v6-y@rollo.test")).toBe(true);
   });
 });
 

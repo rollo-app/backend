@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEGRADED_MESSAGE, resetDegradedCache } from "../src/lib/degraded";
+import { LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY } from "../src/lib/email-caps";
 import { api, newTrip, photoBody, signUp, TZ, uploadMedia } from "./helpers";
 
 // Earlier calls in the same test (newTrip, signUp) cache "off", so drop the cache after flipping the flag.
@@ -45,13 +46,20 @@ describe("degraded mode blocks", () => {
     expect(fresh.body.error).toBe(DEGRADED_MESSAGE);
   });
 
-  it("login start: every 503 for a new email spends one of the IP's daily new-user slots; after 20 the answer is 204", async () => {
+  it("login start: every 503 for a new email spends one of the IP's daily new-user slots; past the cap the answer is 204", async () => {
     await turnOn();
-    const headers = { "cf-connecting-ip": "203.0.113.50" };
-    const start = (email: string, h = headers) => api("POST", "/auth/email/start", { body: { email }, headers: h });
-    for (let i = 0; i < 20; i++) expect((await start(`sonda${i}@rollo.test`)).status).toBe(503);
-    expect((await start("sonda20@rollo.test")).status).toBe(204);
+    const ip = "203.0.113.50";
+    const kind = `login_new_ip:${ip}`;
+    const start = (email: string, from = ip) => api("POST", "/auth/email/start", { body: { email }, headers: { "cf-connecting-ip": from } });
+    const spent = async () => (await env.DB.prepare("SELECT count FROM email_counters WHERE kind = ?").bind(kind).first<{ count: number }>())?.count ?? 0;
+    expect((await start("sonda0@rollo.test")).status).toBe(503);
+    expect((await start("sonda1@rollo.test")).status).toBe(503);
+    expect(await spent()).toBe(2);
+    // The counter is moved to one below the cap, whatever the cap is: a loop up to it would only be slower.
+    await env.DB.prepare("UPDATE email_counters SET count = ? WHERE kind = ?").bind(LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY - 1, kind).run();
+    expect((await start("sonda2@rollo.test")).status).toBe(503);
+    expect((await start("sonda3@rollo.test")).status).toBe(204);
     // Another IP still gets the 503.
-    expect((await start("sonda21@rollo.test", { "cf-connecting-ip": "203.0.113.51" })).status).toBe(503);
+    expect((await start("sonda4@rollo.test", "203.0.113.51")).status).toBe(503);
   });
 });

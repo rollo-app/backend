@@ -1,11 +1,12 @@
 import { generateToken, hashToken, SESSION_TTL } from "../../lib/auth";
-import { sendLoginCode } from "../../lib/email";
+import { hasLoginFallback, emailErrorCode, sendLoginCode } from "../../lib/email";
 import {
   alertCapReached,
   type EmailKind,
   LOGIN_EMAILS_PER_DAY,
   LOGIN_NEW_USER_EMAILS_PER_DAY,
   LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY,
+  LOGIN_OVERFLOW_EMAILS_PER_DAY,
   releaseEmailSlot,
   reserveEmailSlot,
 } from "../../lib/email-caps";
@@ -25,7 +26,8 @@ const HOUR = 60 * MINUTE;
 const MAX_ATTEMPTS = 5;
 const EMAIL_MIN_GAP = MINUTE;
 const EMAIL_PER_HOUR = 5;
-const IP_PER_HOUR = 20;
+const IP_PER_HOUR = 60; // was 20; temporary for 12/12/2026 (decision 0004)
+const TOO_MANY_TODAY = "Hay muchos pedidos de código ahora. Probá en un rato.";
 
 const codeHash = (email: string, code: string) => hashToken(`${email}:${code}`);
 /** A magic-link token: 32 random bytes in base64url (`generateToken`). */
@@ -71,6 +73,16 @@ export async function startLogin(
   // of the budget, so spam of fake addresses cannot lock out existing users. The App Review account sends nothing.
   let isNewUser = false;
   let ipKind: EmailKind | null = null;
+  // Set when the request does not fit Resend's budget and goes out through Cloudflare instead (it then holds an overflow slot).
+  let overflow: "new-account cap" | "daily cap" | null = null;
+  // Cloudflare backs Resend up only when both are configured; otherwise every path below is the one from before the fallback.
+  const fallback = hasLoginFallback(env);
+  const takeOverflowSlot = async (): Promise<boolean> => {
+    if (!fallback) return false;
+    if (await reserveEmailSlot(env.DB, "login_overflow", LOGIN_OVERFLOW_EMAILS_PER_DAY)) return true;
+    await alertCapReached(env, "login_overflow", `tope de ${LOGIN_OVERFLOW_EMAILS_PER_DAY} por día`);
+    return false;
+  };
   if (!isReview) {
     isNewUser = !(await repo.userExists(env.DB, email));
     if (isNewUser) {
@@ -87,15 +99,21 @@ export async function startLogin(
       if (!(await reserveEmailSlot(env.DB, "login_new", LOGIN_NEW_USER_EMAILS_PER_DAY))) {
         console.warn("[auth] daily login_new email cap reached");
         await alertCapReached(env, "login_new");
-        return "sent";
+        if (!(await takeOverflowSlot())) return "sent";
+        overflow = "new-account cap";
       }
     }
-    if (!(await reserveEmailSlot(env.DB, "login", LOGIN_EMAILS_PER_DAY))) {
-      if (isNewUser) await releaseEmailSlot(env.DB, "login_new");
-      if (ipKind) await releaseEmailSlot(env.DB, ipKind);
+    // A request that goes out through Cloudflare never takes a Resend slot (`login`).
+    if (!overflow && !(await reserveEmailSlot(env.DB, "login", LOGIN_EMAILS_PER_DAY))) {
       console.warn("[auth] daily login email cap reached");
       await alertCapReached(env, "login");
-      throw rateLimited("Hay muchos pedidos de código ahora. Probá en un rato.");
+      if (await takeOverflowSlot()) {
+        overflow = "daily cap";
+      } else {
+        if (isNewUser) await releaseEmailSlot(env.DB, "login_new");
+        if (ipKind) await releaseEmailSlot(env.DB, ipKind);
+        throw rateLimited(TOO_MANY_TODAY);
+      }
     }
   }
   // No challenge (old app builds): no magic link at all, only the code.
@@ -116,18 +134,48 @@ export async function startLogin(
     }),
   ]);
 
-  if (!isReview) {
+  if (isReview) return "sent";
+
+  /** One try through Cloudflare. False when it refuses (logged, and support is told once a day); the caller undoes what it took. */
+  const sendThroughCloudflare = async (reason: "new-account cap" | "daily cap" | "Resend failed"): Promise<boolean> => {
     try {
-      await sendLoginCode(env, email, code, linkToken);
+      await sendLoginCode(env, email, code, linkToken, "cloudflare");
     } catch (err) {
-      console.error(err);
-      // Don't burn the user's rate limit for an email we couldn't send.
-      await repo.deleteCode(env.DB, id).run();
-      await releaseEmailSlot(env.DB, "login");
-      if (isNewUser) await releaseEmailSlot(env.DB, "login_new");
-      if (ipKind) await releaseEmailSlot(env.DB, ipKind);
-      return "send_failed";
+      console.warn(`[auth] Cloudflare refused the login email: ${emailErrorCode(err)}`);
+      await alertCapReached(env, "login_overflow", emailErrorCode(err));
+      return false;
     }
+    console.warn(`[auth] login email sent through Cloudflare (${reason})`);
+    return true;
+  };
+
+  if (overflow) {
+    if (await sendThroughCloudflare(overflow)) return "sent";
+    // Nothing went out: no code is left behind and the overflow slot goes back. The new-account cap still answers 204; the total cap, 429.
+    await repo.deleteCode(env.DB, id).run();
+    await releaseEmailSlot(env.DB, "login_overflow");
+    if (overflow === "new-account cap") return "sent";
+    if (isNewUser) await releaseEmailSlot(env.DB, "login_new");
+    if (ipKind) await releaseEmailSlot(env.DB, ipKind);
+    throw rateLimited(TOO_MANY_TODAY);
+  }
+
+  try {
+    await sendLoginCode(env, email, code, linkToken);
+  } catch (err) {
+    console.error(err);
+    // Resend failed: one try through Cloudflare if the overflow budget has room. On success the request keeps its Resend slots
+    // (`login`, `login_new`) on purpose: while Resend keeps failing the counters fill up, and later requests then go straight to
+    // Cloudflare instead of paying for a doomed Resend call first.
+    const tookOverflow = await takeOverflowSlot();
+    if (tookOverflow && (await sendThroughCloudflare("Resend failed"))) return "sent";
+    // Don't burn the user's rate limit for an email we couldn't send.
+    await repo.deleteCode(env.DB, id).run();
+    await releaseEmailSlot(env.DB, "login");
+    if (tookOverflow) await releaseEmailSlot(env.DB, "login_overflow");
+    if (isNewUser) await releaseEmailSlot(env.DB, "login_new");
+    if (ipKind) await releaseEmailSlot(env.DB, ipKind);
+    return "send_failed";
   }
   return "sent";
 }

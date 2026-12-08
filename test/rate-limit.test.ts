@@ -367,18 +367,17 @@ describe("login cap split", () => {
   it("each IP gets a few new-signup emails per day, then a silent 204", async () => {
     const headers = { "cf-connecting-ip": "9.9.9.9" };
     const start = (email: string, h = headers) => api("POST", "/auth/email/start", { body: { email }, headers: h });
-    for (let i = 0; i < LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY; i++) {
-      expect((await start(`ip${i}@rollo.test`)).status).toBe(204);
-      expect(devSentCodes.has(`ip${i}@rollo.test`)).toBe(true);
-    }
-    await env.DB.prepare("UPDATE auth_codes SET created_at = created_at - 7200000").run();
+    // Seeding the counter one below the cap: a loop up to the cap would hit the hourly limit (60) and the new-account cap (40) first.
+    await setCounter("login_new_ip:9.9.9.9", LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY - 1);
+    expect((await start("ip0@rollo.test")).status).toBe(204);
+    expect(devSentCodes.has("ip0@rollo.test")).toBe(true);
     expect((await start("ipx@rollo.test")).status).toBe(204);
     expect(devSentCodes.has("ipx@rollo.test")).toBe(false);
     // Other IPs are not affected, and the IP's refusals did not spend the global new-user budget.
     expect((await start("other@rollo.test", { "cf-connecting-ip": "8.8.8.8" })).status).toBe(204);
     expect(devSentCodes.has("other@rollo.test")).toBe(true);
     const row = await env.DB.prepare("SELECT count FROM email_counters WHERE kind = 'login_new'").first<{ count: number }>();
-    expect(row!.count).toBe(LOGIN_NEW_USER_EMAILS_PER_IP_PER_DAY + 1);
+    expect(row!.count).toBe(2);
   });
 
   it("the App Review account is exempt", async () => {
