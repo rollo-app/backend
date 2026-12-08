@@ -68,13 +68,13 @@ describe("POST /auth/email/start", () => {
     expect((await start(email)).status).toBe(204);
   });
 
-  it("allows at most 20 codes per IP per hour", async () => {
+  it("allows at most 60 codes per IP per hour", async () => {
     const headers = { "cf-connecting-ip": "203.0.113.7" };
     // Existing accounts: new-signup emails have their own, smaller per-IP share (see rate-limit.test.ts).
-    for (const email of [...Array.from({ length: 20 }, (_, i) => `ip${i}@rollo.test`), "ip-extra@rollo.test"]) {
+    for (const email of [...Array.from({ length: 60 }, (_, i) => `ip${i}@rollo.test`), "ip-extra@rollo.test"]) {
       await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)").bind(crypto.randomUUID(), email, Date.now()).run();
     }
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       expect((await start(`ip${i}@rollo.test`, { headers })).status).toBe(204);
     }
     expect((await start("ip-extra@rollo.test", { headers })).status).toBe(429);
@@ -88,7 +88,8 @@ describe("POST /auth/email/start", () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response("boom", { status: 500 })) as typeof fetch;
     try {
-      const res = await start(email, { env: { RESEND_API_KEY: "re_test" } });
+      // The test environment has a simulated Cloudflare binding that always accepts, so the fallback is switched off here.
+      const res = await start(email, { env: { RESEND_API_KEY: "re_test", EMAIL: undefined } });
       expect(res.status).toBe(502);
     } finally {
       globalThis.fetch = realFetch;
