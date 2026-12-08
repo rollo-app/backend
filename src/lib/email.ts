@@ -25,11 +25,59 @@ export function loginLinkUrl(env: Env, email: string, token: string): string {
   return `${base}#t=${token}&e=${encodeURIComponent(email)}`;
 }
 
+export type EmailProvider = "resend" | "cloudflare";
+
+/** Cloudflare backs Resend up only where both exist; with no Resend key (dev, tests) nothing is really sent. */
+export const hasLoginFallback = (env: Env): boolean => !!env.RESEND_API_KEY && !!env.EMAIL;
+
+const DEFAULT_SENDER = "Rollo Project <no-reply@rolloproject.com>";
+
+/** Code of a failed send: Cloudflare's `E_*`, `resend_<status>`, `not_configured`, or `unknown` when the error carries no string `code`. */
+export function emailErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" ? code : "unknown";
+}
+
+const emailError = (message: string, code: string) => Object.assign(new Error(message), { code });
+
+/** Cloudflare wants `{ email, name }` for a display name; a bare address stays a string. */
+function cloudflareSender(from: string): string | { email: string; name: string } {
+  const m = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(from);
+  return m?.[1] !== undefined && m[2] !== undefined ? { email: m[2], name: m[1] } : from;
+}
+
+/** Sends the login email through one provider. Never the dev shortcut. Returns the provider's message id (null if Resend's answer has none). */
+export async function deliverLoginEmail(env: Env, via: EmailProvider, to: string, code: string, url: string | null): Promise<string | null> {
+  const from = env.EMAIL_FROM ?? DEFAULT_SENDER;
+  const content = renderLoginEmail({ code, url });
+  if (via === "cloudflare") {
+    if (!env.EMAIL) throw emailError("Cloudflare Email binding is not configured", "not_configured");
+    const sent = await env.EMAIL.send({ from: cloudflareSender(from), to, replyTo: SUPPORT_EMAIL, ...content });
+    return sent.messageId;
+  }
+
+  if (!env.RESEND_API_KEY) throw emailError("Resend is not configured", "not_configured");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      // The sender is no-reply@ (it receives nothing): a reply goes to support instead of getting lost.
+      reply_to: SUPPORT_EMAIL,
+      ...content,
+    }),
+  });
+  if (!res.ok) throw emailError(`Resend responded ${res.status}`, `resend_${res.status}`);
+  const answer = (await res.json().catch(() => null)) as { id?: unknown } | null;
+  return typeof answer?.id === "string" ? answer.id : null;
+}
+
 /**
  * Sends the login code and, when there is a link token, the magic link (without one, only the code: old app builds).
- * Without `RESEND_API_KEY` it only logs them (and keeps them in `devSentCodes`/`devSentLinks`).
+ * Without `RESEND_API_KEY` it only logs them (and keeps them in `devSentCodes`/`devSentLinks`), whatever `via` is.
  */
-export async function sendLoginCode(env: Env, email: string, code: string, linkToken: string | null): Promise<void> {
+export async function sendLoginCode(env: Env, email: string, code: string, linkToken: string | null, via: EmailProvider = "resend"): Promise<void> {
   const url = linkToken ? loginLinkUrl(env, email, linkToken) : null;
   if (!env.RESEND_API_KEY) {
     console.log(`[auth] código para ${email}: ${code}${url ? ` · link: ${url}` : ""}`);
@@ -38,19 +86,7 @@ export async function sendLoginCode(env: Env, email: string, code: string, linkT
     else devSentLinks.delete(email);
     return;
   }
-
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      from: env.EMAIL_FROM ?? "Rollo Project <no-reply@rolloproject.com>",
-      to: [email],
-      // The sender is no-reply@ (it receives nothing): a reply goes to support instead of getting lost.
-      reply_to: SUPPORT_EMAIL,
-      ...renderLoginEmail({ code, url }),
-    }),
-  });
-  if (!res.ok) throw new Error(`Resend responded ${res.status}`);
+  await deliverLoginEmail(env, via, email, code, url);
 }
 
 export type Person = { id: string; name: string | null; username: string | null; email: string };
